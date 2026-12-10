@@ -123,13 +123,19 @@
 			</div>
 		</div>
 		<div>
-			<h2>Datetime from audio filename</h2>
+			<h2>Upload details from audio filenames</h2>
 			<div>
 				<label>
 					<input type="checkbox" id="filename-date" checked>
-					On the upload page, auto-populate the Date field of an audio observation when the filename embeds a recognizable timestamp (e.g. <code>20260509 0007 Burbank CA.m4a</code>, <code>REC_20260509_0007.wav</code>, <code>2026-05-09T00:07.m4a</code>).
+					On the upload page, auto-populate the Date field of an audio observation when the filename embeds a recognizable timestamp (e.g. <code>20260509 0007 Burbank CA.m4a</code>, <code>REC_20260509_0007.wav</code>, <code>2026-05-09T00:07.m4a</code>, <code>Coyote_2026-12-06_00-01-30.wav</code>).
 				</label>
 			</div>
+		</div>
+		<div>
+			<label>
+				<input type="checkbox" id="filename-species" checked>
+				On the upload page, auto-populate an empty species field from Perch common names or BirdNET scientific names (e.g. <code>megascops_kennicottii_79p_20261206T170928.mp4</code>) when iNaturalist has a single exact species match. Existing identifications are preserved.
+			</label>
 		</div>
 		<div style="display: none;">
 			<h2>Debug</h2>
