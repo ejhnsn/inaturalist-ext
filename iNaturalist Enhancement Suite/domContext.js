@@ -149,6 +149,52 @@ document.addEventListener('scoreImageRequest', async (event) => {
 	}
 });
 
+// Upload filename suggestions are scoped to the card that dispatched the event.
+// Use TaxonAutocomplete's assignSelection event so its afterSelect callback
+// persists the identification in the uploader model, including the taxon ID.
+document.addEventListener('inatExtUploadTaxonRequest', event => {
+	const card = event.target.closest?.('.cellDropzone');
+	const taxon = event.detail?.taxon;
+	if (!card || !taxon?.id) return;
+	let attempts = 0;
+	let touched = false;
+	const onEdit = e => {
+		if (e.target.matches('input[name="taxon_name"]')) touched = true;
+	};
+	card.addEventListener('input', onEdit);
+	card.addEventListener('change', onEdit);
+	card.addEventListener('focusin', onEdit);
+	function finish() {
+		clearInterval(timer);
+		card.removeEventListener('input', onEdit);
+		card.removeEventListener('change', onEdit);
+		card.removeEventListener('focusin', onEdit);
+	}
+	const timer = setInterval(() => {
+		attempts++;
+		if (!card.isConnected || touched || attempts > 30) {
+			finish();
+			return;
+		}
+		const input = card.querySelector('input[name="taxon_name"]');
+		const idInput = card.querySelector('input[name="taxon_id"]');
+		if (!input || !idInput) return;
+		if (input.value.trim() || idInput.value || document.activeElement === input) {
+			finish();
+			return;
+		}
+		if (!window.jQuery || !window.iNatModels?.Taxon) return;
+		const $input = window.jQuery(input);
+		if (!$input.data('uiAutocomplete')) return;
+		finish();
+		try {
+			$input.trigger('assignSelection', [new window.iNatModels.Taxon(taxon)]);
+		} catch (error) {
+			console.debug('[iNat Enhancement] Could not assign filename species:', error);
+		}
+	}, 50);
+});
+
 // Listen for taxon selection requests from content script
 document.addEventListener('selectTaxonRequest', (event) => {
 	const { taxon, requestId, isIdentifyPage } = event.detail;

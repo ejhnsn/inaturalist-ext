@@ -10,6 +10,7 @@ function saveOptions() {
     const enableCopyGeo = document.getElementById('copy-geocoordinates').checked;
     const enableIdentifierStats = document.getElementById('identifier-stats').checked;
     const enableFilenameDate = document.getElementById('filename-date').checked;
+    const enableFilenameSpecies = document.getElementById('filename-species').checked;
     const enableLogging = document.getElementById('enable-logging').checked;
     chrome.storage.sync.set({
         enableColorVision,
@@ -23,6 +24,7 @@ function saveOptions() {
         enableCopyGeo,
         enableIdentifierStats,
         enableFilenameDate,
+        enableFilenameSpecies,
         enableLogging
     }, function() {
         const status = document.getElementById('status');
@@ -46,6 +48,7 @@ function restoreOptions() {
         enableCopyGeo: true,
         enableIdentifierStats: true,
         enableFilenameDate: true,
+        enableFilenameSpecies: true,
         enableLogging: false
     }, function(items) {
         document.getElementById('color-vision').checked = items.enableColorVision;
@@ -60,6 +63,7 @@ function restoreOptions() {
         document.getElementById('copy-geocoordinates').checked = items.enableCopyGeo;
         document.getElementById('identifier-stats').checked = items.enableIdentifierStats;
         document.getElementById('filename-date').checked = items.enableFilenameDate;
+        document.getElementById('filename-species').checked = items.enableFilenameSpecies;
         colorVisionFeature.dispatchEvent(new Event('change'));
         scoreImageFeature.dispatchEvent(new Event('change'));
     });

@@ -12,6 +12,7 @@ document.addEventListener('inatExtI18n', e => {
 chrome.storage.sync.get({
 	enableCopyGeo: true,
 	enableFilenameDate: true,
+	enableFilenameSpecies: true,
 	enableLogging: false
 }, function(items) {
 	const logDebug = window.iNatLogDebug || console.debug;
@@ -40,53 +41,86 @@ chrome.storage.sync.get({
 		});
 	}
 
-	if (items.enableFilenameDate) {
-		setupFilenameDate(log, logDebug);
+	if (items.enableFilenameDate || items.enableFilenameSpecies) {
+		setupFilenameAutopopulation(items, log, logDebug);
 	}
 });
 
-// Auto-populate the Date field on a new ObsCard from an audio filename when the
-// filename embeds a recognizable timestamp (e.g. "20260509 0007 Burbank CA.m4a",
-// "REC_20260509_0007.wav", "2026-05-09T00:07.m4a"). iNat's uploader does not
-// extract date from audio files (DroppedFile.readExif only handles EXIF, which
-// audio doesn't have), so this fills that gap for users whose recorders embed
-// a timestamp in the filename.
-function setupFilenameDate(log, logDebug) {
-	// Match an embedded timestamp anywhere in the text. We can't rely on a
-	// non-digit boundary before the year because the Sound component renders
-	// the audio duration ("00:00") immediately adjacent to the filename with
-	// no separator, so the character before the year is often a digit. Instead,
-	// each component is constrained to its valid range — that alone is strict
-	// enough to avoid coincidental matches in concatenated digit runs.
-	//
-	//   year:   1900-2099           [12]\d{3}
-	//   month:  01-12               0[1-9]|1[0-2]
-	//   day:    01-31               0[1-9]|[12]\d|3[01]
-	//   hour:   00-23               [01]\d|2[0-3]
-	//   minute/second: 00-59        [0-5]\d
-	//
-	// Date and time may be joined by space, underscore, dash, or `T`. Within
-	// the date, separators may be `-` or `_`. Within the time, `:` or `_`.
-	const FILENAME_REGEX = /([12]\d{3})[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])[T _\-]+([01]\d|2[0-3])[:_]?([0-5]\d)(?:[:_]?([0-5]\d))?/;
+// Recorder timestamps are local wall time; do not apply a timezone conversion.
+// Match anywhere because older uploader markup concatenates duration and filename.
+function parseFilenameForDate(text) {
+	const match = text.match(/([12]\d{3})[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])[T _-]+([01]\d|2[0-3])[:_-]?([0-5]\d)(?:[:_-]?([0-5]\d))?(?![\d:_-])/);
+	if (!match) return null;
+	const [year, month, day, hour, minute, second] = match.slice(1).map(value => Number(value || 0));
+	// Reject impossible calendar dates, including non-leap-year February 29.
+	const date = new Date(Date.UTC(year, month - 1, day));
+	if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+	return { year, month, day, hour, minute, second };
+}
+
+function parseFilenameForSpecies(filename) {
+	// Only infer names from these known export layouts, not arbitrary recorder names.
+	const birdnet = filename.match(/^([a-z]+_[a-z]+)_\d{1,3}p_\d{8}T\d{6}\.[a-z0-9]+$/i);
+	if (birdnet) return { name: birdnet[1].replace(/_/g, ' '), scientific: true };
+	const perch = filename.match(/^(.+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.[a-z0-9]+$/i);
+	if (perch) return { name: perch[1].replace(/_/g, ' '), scientific: false };
+	return null;
+}
+
+function normalizeFilenameTaxonName(name) {
+	return name.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'")
+		.replace(/[_-]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function findFilenameTaxon(data, candidate) {
+	const results = data.results || [];
+	// A truncated search cannot establish that a common name is unambiguous.
+	if (data.total_results > results.length) return null;
+	const name = normalizeFilenameTaxonName(candidate.name);
+	const matches = results.filter(taxon => {
+		if (!taxon.is_active || taxon.rank !== 'species') return false;
+		// Perch exports English labels. matched_term can come from any language,
+		// even with locale=en (e.g. a tree named "Coyote" in Spanish).
+		const names = candidate.scientific ? [taxon.name] : [
+			taxon.name, taxon.preferred_common_name,
+			...(taxon.names || []).filter(entry => entry.is_valid !== false
+				&& (entry.locale === 'en' || entry.lexicon === 'english'))
+				.map(entry => entry.name)
+		];
+		return names.some(value => typeof value === 'string' && normalizeFilenameTaxonName(value) === name);
+	});
+	const unique = new Map(matches.map(taxon => [taxon.id, taxon]));
+	return unique.size === 1 ? unique.values().next().value : null;
+}
+
+function setupFilenameAutopopulation(settings, log, logDebug) {
+	const processedCards = new WeakSet();
+	const taxonLookups = new Map();
+	let lookupQueue = Promise.resolve();
+
+	function lookupTaxon(candidate) {
+		const key = `${candidate.scientific}:${normalizeFilenameTaxonName(candidate.name)}`;
+		if (!taxonLookups.has(key)) {
+			// Share lookups for repeated species and keep batches within API rate limits.
+			const lookup = lookupQueue.then(async () => {
+				const params = new URLSearchParams({
+					q: candidate.name, rank: 'species', is_active: 'true',
+					per_page: '200', all_names: 'true', locale: 'en'
+				});
+				// A stalled request must not block every later species in the batch.
+				const response = await fetch(`https://api.inaturalist.org/v1/taxa?${params}`, {
+					signal: AbortSignal.timeout(15000)
+				});
+				if (!response.ok) throw new Error(`Taxon lookup failed: HTTP ${response.status}`);
+				return findFilenameTaxon(await response.json(), candidate);
+			});
+			lookupQueue = lookup.catch(() => null).then(() => new Promise(resolve => setTimeout(resolve, 1000)));
+			taxonLookups.set(key, lookup);
+		}
+		return taxonLookups.get(key);
+	}
 
 	function pad(n) { return n < 10 ? '0' + n : '' + n; }
-
-	function parseFilenameForDate(text) {
-		const m = text.match(FILENAME_REGEX);
-		if (!m) return null;
-		const year = parseInt(m[1], 10);
-		const month = parseInt(m[2], 10);
-		const day = parseInt(m[3], 10);
-		const hour = parseInt(m[4], 10);
-		const minute = parseInt(m[5], 10);
-		const second = m[6] ? parseInt(m[6], 10) : 0;
-		// Sanity-check ranges to avoid populating with a coincidental digit run.
-		if (year < 1900 || year > 2100) return null;
-		if (month < 1 || month > 12) return null;
-		if (day < 1 || day > 31) return null;
-		if (hour > 23 || minute > 59 || second > 59) return null;
-		return { year, month, day, hour, minute, second };
-	}
 
 	// iNat picks 12-hour vs 24-hour in models/util.js parsableDatetimeFormat()
 	// by feeding the *current* moment through I18n.t('momentjs.time_hours') and
@@ -128,40 +162,86 @@ function setupFilenameDate(log, logDebug) {
 		input.dispatchEvent(new Event('input', { bubbles: true }));
 	}
 
+	async function populateSpecies(card, candidate) {
+		// A user's edit, even one subsequently cleared, takes precedence over a lookup.
+		let touched = false;
+		const onEdit = event => {
+			if (event.target.matches('input[name="taxon_name"]')) touched = true;
+		};
+		card.addEventListener('input', onEdit);
+		card.addEventListener('change', onEdit);
+		card.addEventListener('focusin', onEdit);
+		try {
+			if (card.querySelector('input[name="taxon_name"]')?.value.trim()
+				|| card.querySelector('input[name="taxon_id"]')?.value) return;
+			const taxon = await lookupTaxon(candidate);
+			if (!taxon || touched || !card.isConnected) return;
+			// The main-world bridge calls the uploader's own assignSelection handler,
+			// which updates React state as well as the visible field and hidden ID.
+			card.dispatchEvent(new CustomEvent('inatExtUploadTaxonRequest', {
+				bubbles: true, detail: { taxon }
+			}));
+		} catch (error) {
+			logDebug('Could not resolve species from audio filename:', candidate.name, error);
+		} finally {
+			card.removeEventListener('input', onEdit);
+			card.removeEventListener('change', onEdit);
+			card.removeEventListener('focusin', onEdit);
+		}
+	}
+
 	document.arrive('.soundDrag', { existing: true }, sound => {
 		const card = sound.closest('.cellDropzone');
-		if (!card) return;
+		if (!card || processedCards.has(card)) return;
 
-		const text = sound.textContent || '';
+		// Sound renders duration, a <br>, then the original filename in <small>.
+		// Avoid including the audio element's localized fallback text in the name.
+		const label = sound.querySelector('small');
+		const text = (label?.textContent || sound.textContent || '').trim()
+			.replace(/^(?:\d+:){1,2}\d{2}/, '').trim();
 		const parts = parseFilenameForDate(text);
 		if (!parts) {
-			logDebug('No datetime pattern in audio filename:', text.trim());
+			logDebug('No datetime pattern in audio filename:', text);
 			return;
 		}
+		processedCards.add(card);
+		const candidate = settings.enableFilenameSpecies && parseFilenameForSpecies(text);
+		if (candidate) populateSpecies(card, candidate);
+		if (!settings.enableFilenameDate) return;
 
-		// The Date input is rendered alongside .soundDrag, but be tolerant of
-		// React render ordering: poll briefly until the input shows up.
+		// Allow for React rendering the date input after the sound preview.
 		let attempts = 0;
-		const maxAttempts = 30;
+		let touched = false;
+		const onEdit = event => {
+			if (event.target === findDateInput(card)) touched = true;
+		};
+		card.addEventListener('input', onEdit);
+		card.addEventListener('change', onEdit);
+		card.addEventListener('focusin', onEdit);
+		function finish() {
+			clearInterval(tick);
+			card.removeEventListener('input', onEdit);
+			card.removeEventListener('change', onEdit);
+			card.removeEventListener('focusin', onEdit);
+		}
 		const tick = setInterval(() => {
 			attempts++;
+			if (!card.isConnected || touched) {
+				finish();
+				return;
+			}
 			const input = findDateInput(card);
 			if (!input) {
-				if (attempts >= maxAttempts) {
-					clearInterval(tick);
+				if (attempts >= 30) {
+					finish();
 					logDebug('Date input not found in card after', attempts, 'attempts');
 				}
 				return;
 			}
-			clearInterval(tick);
-
-			if (input.value && input.value.trim() !== '') {
-				logDebug('Date input already populated, skipping:', input.value);
-				return;
-			}
-
+			finish();
+			if (input.value.trim() || document.activeElement === input) return;
 			const formatted = formatForDateInput(parts);
-			log('Populated date from audio filename:', text.trim(), '->', formatted);
+			log('Populated date from audio filename:', text, '->', formatted);
 			setInputValue(input, formatted);
 		}, 50);
 	});
