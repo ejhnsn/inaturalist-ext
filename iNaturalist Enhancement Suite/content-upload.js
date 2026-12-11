@@ -107,7 +107,10 @@ function setupFilenameAutopopulation(settings, log, logDebug) {
 					q: candidate.name, rank: 'species', is_active: 'true',
 					per_page: '200', all_names: 'true', locale: 'en'
 				});
-				const response = await fetch(`https://api.inaturalist.org/v1/taxa?${params}`);
+				// A stalled request must not block every later species in the batch.
+				const response = await fetch(`https://api.inaturalist.org/v1/taxa?${params}`, {
+					signal: AbortSignal.timeout(15000)
+				});
 				if (!response.ok) throw new Error(`Taxon lookup failed: HTTP ${response.status}`);
 				return findFilenameTaxon(await response.json(), candidate);
 			});
@@ -208,22 +211,35 @@ function setupFilenameAutopopulation(settings, log, logDebug) {
 
 		// Allow for React rendering the date input after the sound preview.
 		let attempts = 0;
+		let touched = false;
+		const onEdit = event => {
+			if (event.target === findDateInput(card)) touched = true;
+		};
+		card.addEventListener('input', onEdit);
+		card.addEventListener('change', onEdit);
+		card.addEventListener('focusin', onEdit);
+		function finish() {
+			clearInterval(tick);
+			card.removeEventListener('input', onEdit);
+			card.removeEventListener('change', onEdit);
+			card.removeEventListener('focusin', onEdit);
+		}
 		const tick = setInterval(() => {
 			attempts++;
-			if (!card.isConnected) {
-				clearInterval(tick);
+			if (!card.isConnected || touched) {
+				finish();
 				return;
 			}
 			const input = findDateInput(card);
 			if (!input) {
 				if (attempts >= 30) {
-					clearInterval(tick);
+					finish();
 					logDebug('Date input not found in card after', attempts, 'attempts');
 				}
 				return;
 			}
-			clearInterval(tick);
-			if (input.value.trim()) return;
+			finish();
+			if (input.value.trim() || document.activeElement === input) return;
 			const formatted = formatForDateInput(parts);
 			log('Populated date from audio filename:', text, '->', formatted);
 			setInputValue(input, formatted);

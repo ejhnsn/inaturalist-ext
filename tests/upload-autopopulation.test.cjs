@@ -18,6 +18,7 @@ function harness(settings = {}, fetcher = async () => ({ ok: true, json: async (
   const intervals = new Set();
   const listeners = new Map();
   const requests = [];
+  const requestTimeouts = [];
   let arrival;
   class Input extends EventTarget {
     constructor() { super(); this._value = ''; }
@@ -32,9 +33,15 @@ function harness(settings = {}, fetcher = async () => ({ ok: true, json: async (
   };
   const context = vm.createContext({
     document, console: { debug() {}, log() {} }, Event, CustomEvent, URLSearchParams,
+    AbortSignal: { timeout(ms) {
+      assert.equal(ms, 15000);
+      const controller = new AbortController();
+      requestTimeouts.push(() => controller.abort());
+      return controller.signal;
+    } },
     window: { HTMLInputElement: Input },
     chrome: { storage: { sync: { get(defaults, callback) { callback({ ...defaults, enableCopyGeo: false, ...settings }); } } } },
-    fetch: async url => { requests.push(url); return fetcher(url); },
+    fetch: async (url, options) => { requests.push(url); return fetcher(url, options); },
     setInterval(fn) { intervals.add(fn); return fn; },
     clearInterval(fn) { intervals.delete(fn); },
     setTimeout(fn) { queueMicrotask(fn); }
@@ -65,15 +72,16 @@ function harness(settings = {}, fetcher = async () => ({ ok: true, json: async (
       }
       return EventTarget.prototype.dispatchEvent.call(card, event);
     };
-    card.edit = () => {
-      const event = new Event('input');
-      Object.defineProperty(event, 'target', { value: card.species });
+    card.edit = (input = card.species, type = 'input') => {
+      const event = new Event(type);
+      Object.defineProperty(event, 'target', { value: input });
       card.dispatchEvent(event);
     };
     card.sound = { closest: () => card, querySelector: () => ({ textContent: `00:00${filename}` }) };
     return card;
   }
-  return { context, card, arrive: card => arrival(card.sound), requests, document,
+  return { context, card, arrive: card => arrival(card.sound), requests, requestTimeouts, document,
+    pendingIntervals: () => intervals.size,
     tick: () => [...intervals].forEach(fn => fn()),
     async settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
   };
@@ -206,4 +214,56 @@ test('lookup errors and ambiguous results leave species blank while date still p
     assert.equal(card.selectedTaxon, undefined);
     assert.equal(card.date.value, '2026/12/06 00:01');
   }
+});
+
+test('preserves focused or edited date fields, including edits subsequently cleared', async () => {
+  const h = harness();
+  const focused = h.card(perch);
+  h.document.activeElement = focused.date;
+  h.arrive(focused); h.tick();
+  assert.equal(focused.date.value, '');
+  h.document.activeElement = null;
+  for (const type of ['input', 'change', 'focusin']) {
+    const card = h.card(perch);
+    h.arrive(card);
+    card.edit(card.date, type);
+    h.tick();
+    assert.equal(card.date.value, '');
+    await h.settle(); h.tick();
+    assert.equal(card.selectedTaxon.id, coyote.id);
+  }
+  assert.equal(h.pendingIntervals(), 0);
+});
+
+test('a timed-out species lookup does not block later species in the batch', async () => {
+  const h = harness({}, async (url, { signal }) => {
+    if (new URL(url).searchParams.get('q') === 'Coyote') {
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }
+    return { ok: true, json: async () => ({ results: [owl] }) };
+  });
+  const first = h.card(perch), second = h.card(birdnet);
+  h.arrive(first); h.arrive(second); h.tick(); await h.settle();
+  assert.equal(h.requests.length, 1);
+  h.requestTimeouts[0]();
+  await h.settle(); h.tick();
+  assert.equal(first.selectedTaxon, undefined);
+  assert.equal(first.date.value, '2026/12/06 00:01');
+  assert.equal(second.selectedTaxon.id, owl.id);
+  assert.equal(h.requests.length, 2);
+});
+
+test('polling stops when fields never mount or a card is removed', async () => {
+  const h = harness();
+  const missing = h.card(perch), removed = h.card(perch);
+  missing.mounted = false;
+  h.arrive(missing); h.arrive(removed);
+  await h.settle();
+  removed.isConnected = false;
+  for (let i = 0; i < 32; i++) h.tick();
+  assert.equal(missing.selectedTaxon, undefined);
+  assert.equal(removed.selectedTaxon, undefined);
+  assert.equal(h.pendingIntervals(), 0);
 });
