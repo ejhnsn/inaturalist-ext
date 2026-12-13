@@ -59,6 +59,9 @@ HTMLCanvasElement.prototype.toBlob = function() {
 	HTMLCanvasElement.prototype.toBlobOriginal.apply(this, arguments); 
 };
 
+// Use JSON strings for CustomEvent details in both directions. Firefox restricts
+// access to objects passed between the page and isolated content scripts.
+
 // Once iNat's I18n global has loaded with the page's translations, broadcast
 // the locale-dependent values our isolated-world content scripts need (they
 // can't see window.I18n from their own world). i18n-js v3 ships translations
@@ -75,7 +78,7 @@ function inatExtBroadcastI18n() {
 		// I18n not loaded; leave timeHours empty
 	}
 	document.dispatchEvent(new CustomEvent('inatExtI18n', {
-		detail: { timeHours }
+		detail: JSON.stringify({ timeHours })
 	}));
 }
 
@@ -99,7 +102,7 @@ function getApiToken() {
 
 // Listen for score_image requests from content script
 document.addEventListener('scoreImageRequest', async (event) => {
-	const { imageDataUrl, metadata, requestId } = event.detail;
+	const { imageDataUrl, metadata, requestId } = JSON.parse(event.detail);
 
 	try {
 		const apiToken = getApiToken();
@@ -140,11 +143,11 @@ document.addEventListener('scoreImageRequest', async (event) => {
 		const data = await apiResponse.json();
 
 		document.dispatchEvent(new CustomEvent('scoreImageResponse', {
-			detail: { requestId, success: true, data }
+			detail: JSON.stringify({ requestId, success: true, data })
 		}));
 	} catch (error) {
 		document.dispatchEvent(new CustomEvent('scoreImageResponse', {
-			detail: { requestId, success: false, error: error.message }
+			detail: JSON.stringify({ requestId, success: false, error: error.message })
 		}));
 	}
 });
@@ -154,7 +157,7 @@ document.addEventListener('scoreImageRequest', async (event) => {
 // persists the identification in the uploader model, including the taxon ID.
 document.addEventListener('inatExtUploadTaxonRequest', event => {
 	const card = event.target.closest?.('.cellDropzone');
-	const taxon = event.detail?.taxon;
+	const taxon = JSON.parse(event.detail)?.taxon;
 	if (!card || !taxon?.id) return;
 	let attempts = 0;
 	let touched = false;
@@ -197,7 +200,7 @@ document.addEventListener('inatExtUploadTaxonRequest', event => {
 
 // Listen for taxon selection requests from content script
 document.addEventListener('selectTaxonRequest', (event) => {
-	const { taxon, requestId, isIdentifyPage } = event.detail;
+	const { taxon, requestId, isIdentifyPage } = JSON.parse(event.detail);
 
 	try {
 		// On identify page, specifically target the IdentificationForm (not the SearchBar)
@@ -290,7 +293,7 @@ document.addEventListener('selectTaxonRequest', (event) => {
 						console.error('[iNat Enhancement] Input not found after polling');
 						console.error('[iNat Enhancement] Available elements:', document.querySelectorAll('[class*="TaxonAutocomplete"], [class*="identification"]'));
 						document.dispatchEvent(new CustomEvent('selectTaxonResponse', {
-							detail: { requestId, success: false, error: 'Could not find autocomplete input after waiting' }
+							detail: JSON.stringify({ requestId, success: false, error: 'Could not find autocomplete input after waiting' })
 						}));
 					}
 				}, 100);
@@ -307,7 +310,7 @@ document.addEventListener('selectTaxonRequest', (event) => {
 	} catch (error) {
 		console.error('[iNat Enhancement] selectTaxon error:', error);
 		document.dispatchEvent(new CustomEvent('selectTaxonResponse', {
-			detail: { requestId, success: false, error: error.message }
+			detail: JSON.stringify({ requestId, success: false, error: error.message })
 		}));
 	}
 });
@@ -430,7 +433,7 @@ function performAutocomplete(input, container, taxon, requestId) {
 					}, 100);
 
 					document.dispatchEvent(new CustomEvent('selectTaxonResponse', {
-						detail: { requestId, success: true }
+						detail: JSON.stringify({ requestId, success: true })
 					}));
 				}, 100);
 			}
@@ -439,7 +442,7 @@ function performAutocomplete(input, container, taxon, requestId) {
 				clearInterval(checkInterval);
 				console.warn('[iNat Enhancement] Autocomplete dropdown did not appear');
 				document.dispatchEvent(new CustomEvent('selectTaxonResponse', {
-					detail: { requestId, success: false, error: 'Autocomplete dropdown did not appear' }
+					detail: JSON.stringify({ requestId, success: false, error: 'Autocomplete dropdown did not appear' })
 				}));
 			}
 		}, 100);
@@ -448,7 +451,7 @@ function performAutocomplete(input, container, taxon, requestId) {
 	} catch (error) {
 		console.error('[iNat Enhancement] selectTaxon error:', error);
 		document.dispatchEvent(new CustomEvent('selectTaxonResponse', {
-			detail: { requestId, success: false, error: error.message }
+			detail: JSON.stringify({ requestId, success: false, error: error.message })
 		}));
 	}
 }
@@ -472,10 +475,10 @@ window.fetch = async (url, options) => {
 				}
 
 				const payload = { 
-					detail: {
+					detail: JSON.stringify({
 						data,
 						filename
-					}
+					})
 				};
 
 				document.dispatchEvent(
@@ -490,9 +493,9 @@ window.fetch = async (url, options) => {
 				const data = await response.clone().json();
 				if (data && data.results && data.results.length && data.results[0]) {
 					const payload = { 
-						detail: {
+						detail: JSON.stringify({
 							location: data.results[0].location
-						}
+						})
 					};
 
 					document.dispatchEvent(

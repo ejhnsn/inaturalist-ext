@@ -4,8 +4,9 @@
 // chrome.storage.sync.get below — so we don't miss the event.
 const inatExtI18n = { timeHours: '' };
 document.addEventListener('inatExtI18n', e => {
-	if (e.detail && typeof e.detail.timeHours === 'string') {
-		inatExtI18n.timeHours = e.detail.timeHours;
+	const detail = JSON.parse(e.detail);
+	if (typeof detail?.timeHours === 'string') {
+		inatExtI18n.timeHours = detail.timeHours;
 	}
 });
 
@@ -179,7 +180,7 @@ function setupFilenameAutopopulation(settings, log, logDebug) {
 			// The main-world bridge calls the uploader's own assignSelection handler,
 			// which updates React state as well as the visible field and hidden ID.
 			card.dispatchEvent(new CustomEvent('inatExtUploadTaxonRequest', {
-				bubbles: true, detail: { taxon }
+				bubbles: true, detail: JSON.stringify({ taxon })
 			}));
 		} catch (error) {
 			logDebug('Could not resolve species from audio filename:', candidate.name, error);

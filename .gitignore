@@ -2,3 +2,5 @@
 *.pem
 *.zip
 *.DS_STORE
+/dist/
+*.xpi
