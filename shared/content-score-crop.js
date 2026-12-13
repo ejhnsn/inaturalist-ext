@@ -259,7 +259,7 @@ chrome.storage.sync.get({
 							<div class="inat-crop-spinner"></div>
 							<span>Loading image...</span>
 						</div>
-						<img id="inat-crop-image" src="" alt="Crop preview">
+						<img id="inat-crop-image" crossorigin="anonymous" alt="Crop preview">
 					</div>
 					<div class="inat-crop-footer">
 						<div class="inat-crop-instructions">
@@ -267,7 +267,7 @@ chrome.storage.sync.get({
 						</div>
 						<div class="inat-crop-buttons">
 							<button class="inat-crop-btn inat-crop-cancel">Cancel</button>
-							<button class="inat-crop-btn inat-crop-submit inat-btn-${buttonColor}">Get CV Suggestions</button>
+							<button class="inat-crop-btn inat-crop-submit">Get CV Suggestions</button>
 						</div>
 					</div>
 				</div>
@@ -281,6 +281,8 @@ chrome.storage.sync.get({
 				</div>
 			</div>
 		`;
+
+		modal.querySelector('.inat-crop-submit').classList.add(`inat-btn-${buttonColor}`);
 
 		// Add styles
 		const styles = document.createElement('style');
@@ -514,7 +516,7 @@ chrome.storage.sync.get({
 	// before MapDetails renders.
 	let lastObservationLocation = null;
 	document.addEventListener('observationFetch', (event) => {
-		lastObservationLocation = event.detail?.location || null;
+		lastObservationLocation = JSON.parse(event.detail)?.location || null;
 		log('Observation location updated:', lastObservationLocation);
 	});
 
@@ -617,7 +619,8 @@ chrome.storage.sync.get({
 				cropBoxMovable: true,
 				cropBoxResizable: true,
 				toggleDragModeOnDblclick: false,
-				// Prevent Cropper from re-fetching (we're using a data URL)
+				// Cropper inherits crossorigin="anonymous" from the preview so Firefox
+				// allows canvas export. The data URL needs no cache-busting request.
 				checkCrossOrigin: false,
 				checkOrientation: false,
 				// Invalidate CV cache when crop area changes
@@ -852,39 +855,27 @@ chrome.storage.sync.get({
 			const requestId = Math.random().toString(36).substring(2);
 
 			function handleResponse(event) {
-				if (event.detail.requestId !== requestId) return;
+				const detail = JSON.parse(event.detail);
+				if (detail.requestId !== requestId) return;
 				document.removeEventListener('selectTaxonResponse', handleResponse);
 
-				if (event.detail.success) {
+				if (detail.success) {
 					log('Taxon selection applied:', taxon.name);
 				} else {
-					logError('Failed to apply taxon:', event.detail.error);
-					alert('Could not apply selection: ' + event.detail.error);
+					logError('Failed to apply taxon:', detail.error);
+					alert('Could not apply selection: ' + detail.error);
 				}
 			}
 			document.addEventListener('selectTaxonResponse', handleResponse);
 
 			document.dispatchEvent(new CustomEvent('selectTaxonRequest', {
-				detail: { taxon, requestId, isIdentifyPage: isIdentifyPage() }
+				detail: JSON.stringify({ taxon, requestId, isIdentifyPage: isIdentifyPage() })
 			}));
 		}, delay);
 	}
 
-	function handleCrop() {
+	async function handleCrop() {
 		if (!cropper) return;
-
-		// Get cropped canvas
-		const canvas = cropper.getCroppedCanvas({
-			maxWidth: 1024,
-			maxHeight: 1024,
-			imageSmoothingEnabled: true,
-			imageSmoothingQuality: 'high',
-		});
-
-		if (!canvas) {
-			alert('Failed to crop image');
-			return;
-		}
 
 		const resultsArea = modal.querySelector('.inat-crop-results');
 		const resultsLoading = modal.querySelector('.inat-crop-results-loading');
@@ -906,29 +897,31 @@ chrome.storage.sync.get({
 		resultsLoading.style.display = 'block';
 		resultsList.innerHTML = '';
 
-		// Get observation metadata
-		const metadata = getObservationMetadata();
-		log('Observation metadata:', metadata);
+		try {
+			// Get cropped canvas
+			const canvas = cropper.getCroppedCanvas({
+				maxWidth: 1024,
+				maxHeight: 1024,
+				imageSmoothingEnabled: true,
+				imageSmoothingQuality: 'high',
+			});
 
-		// Convert canvas to data URL and call API via background script
-		const imageDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+			if (!canvas) throw new Error('Failed to crop image');
 
-		(async function() {
-			try {
-				log('Calling score_image API');
-				const data = await callScoreImageAPI(imageDataUrl, metadata);
-				log('CV results:', data);
+			const imageDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+			const metadata = getObservationMetadata();
+			log('Observation metadata:', metadata);
+			const data = await callScoreImageAPI(imageDataUrl, metadata);
+			log('CV results:', data);
 
-				// Cache the results
-				cvResultsCache = data;
-
-				resultsLoading.style.display = 'none';
-				displayCVResults(data, resultsList);
-			} catch (error) {
-				logError('score_image API error:', error);
-				resultsLoading.textContent = 'Error: ' + error.message;
-			}
-		})();
+			cvResultsCache = data;
+			resultsLoading.style.display = 'none';
+			displayCVResults(data, resultsList);
+		} catch (error) {
+			logError('Failed to score cropped image:', error);
+			resultsLoading.textContent = 'Error: ' + error.message;
+			resultsLoading.style.display = 'block';
+		}
 	}
 
 	// Display CV results in the list (styled like iNaturalist's autocomplete)
@@ -951,117 +944,79 @@ chrome.storage.sync.get({
 			: 'common first';
 		log('Name display preference:', nameStyle);
 
-		function formatTaxonName(commonName, scientificName, rankName) {
-			if (nameStyle === 'scientific only' || !commonName) {
-				return `
-					<div class="result-name"><em>${scientificName}</em></div>
-					<div class="result-rank">${rankName}</div>
-				`;
-			}
-			if (nameStyle === 'scientific first') {
-				return `
-					<div class="result-name"><em>${scientificName}</em></div>
-					<div class="result-rank">${commonName}</div>
-				`;
-			}
-			return `
-				<div class="result-name">${commonName}</div>
-				<div class="result-rank"><em>${scientificName}</em></div>
-			`;
+		const fragment = document.createDocumentFragment();
+
+		function appendElement(parent, tag, className, text) {
+			const element = document.createElement(tag);
+			if (className) element.className = className;
+			if (text != null) element.textContent = text;
+			parent.appendChild(element);
+			return element;
 		}
 
-		// Build the HTML
-		let html = '';
-
-		// Show common ancestor as selectable item if available
-		if (data.common_ancestor) {
-			const ancestor = data.common_ancestor.taxon;
-			const ancestorScore = data.common_ancestor.score;
-			const rankName = capitalizeRank(ancestor.rank);
-			const photoUrl = ancestor.default_photo?.square_url || '';
-			const commonName = ancestor.preferred_common_name;
-			const scientificName = ancestor.name;
-
-			html += `<li class="section-header">We're pretty sure this is in the ${rankName.toLowerCase()}:</li>`;
-			html += `
-				<li class="result-item" data-taxon-id="${ancestor.id}" data-is-ancestor="true">
-					<div class="result-border" style="background: #74ac00;"></div>
-					${photoUrl ? `<img class="result-photo" src="${photoUrl}" alt="">` : '<div class="result-photo"></div>'}
-					<div class="result-info">
-						${formatTaxonName(commonName, scientificName, rankName)}
-					</div>
-					${ancestorScore ? `<span class="result-score">${ancestorScore.toFixed(1)}%</span>` : ''}
-					<a class="view-link" href="https://www.inaturalist.org/taxa/${ancestor.id}" target="_blank" onclick="event.stopPropagation();">View</a>
-				</li>
-			`;
-		}
-
-		// Section header for top suggestions
-		html += '<li class="section-header">Here are our top suggestions:</li>';
-
-		// Show top 10 results
-		const results = data.results.slice(0, 10);
-
-		html += results.map(result => {
+		function appendResult(result, isAncestor = false) {
 			const taxon = result.taxon;
-			const score = result.combined_score;
-			const photoUrl = taxon.default_photo?.square_url || '';
+			const score = isAncestor ? result.score : result.combined_score;
+			const rank = capitalizeRank(taxon.rank);
 			const commonName = taxon.preferred_common_name;
-			const scientificName = taxon.name;
-			const rankName = capitalizeRank(taxon.rank);
 
-			// Build vision/geo tags
-			const tags = [];
-			if (result.vision_score) tags.push('Visually Similar');
-			if (result.frequency_score) tags.push('Expected Nearby');
-			const tagsHtml = tags.length > 0 ? `<div class="result-tags">${tags.join(' / ')}</div>` : '';
+			if (isAncestor) {
+				appendElement(fragment, 'li', 'section-header', `We're pretty sure this is in the ${rank.toLowerCase()}:`);
+			}
+			const row = appendElement(fragment, 'li', 'result-item');
+			row.dataset.taxonId = taxon.id;
+			if (isAncestor) row.dataset.isAncestor = 'true';
+			else row.dataset.score = score;
 
-			// Calculate color based on score
-			const hue = score * 1.2;
+			const border = appendElement(row, 'div', 'result-border');
+			border.style.background = isAncestor ? '#74ac00' : `hsl(${score * 1.2}, 50%, 50%)`;
 
-			return `
-				<li class="result-item" data-score="${score}" data-taxon-id="${taxon.id}">
-					<div class="result-border" style="background: hsl(${hue}, 50%, 50%);"></div>
-					${photoUrl ? `<img class="result-photo" src="${photoUrl}" alt="">` : '<div class="result-photo"></div>'}
-					<div class="result-info">
-						${formatTaxonName(commonName, scientificName, rankName)}
-						${tagsHtml}
-					</div>
-					<span class="result-score">${score.toFixed(1)}%</span>
-					<a class="view-link" href="https://www.inaturalist.org/taxa/${taxon.id}" target="_blank" onclick="event.stopPropagation();">View</a>
-				</li>
-			`;
-		}).join('');
+			const photoUrl = taxon.default_photo?.square_url;
+			if (typeof photoUrl === 'string' && photoUrl.startsWith('https://')) {
+				const photo = appendElement(row, 'img', 'result-photo');
+				photo.alt = '';
+				photo.src = photoUrl;
+			} else {
+				appendElement(row, 'div', 'result-photo');
+			}
 
-		listEl.innerHTML = html;
+			const info = appendElement(row, 'div', 'result-info');
+			const primary = appendElement(info, 'div', 'result-name');
+			const secondary = appendElement(info, 'div', 'result-rank');
+			if (nameStyle === 'common first' && commonName) {
+				primary.textContent = commonName;
+				appendElement(secondary, 'em', null, taxon.name);
+			} else {
+				appendElement(primary, 'em', null, taxon.name);
+				secondary.textContent = nameStyle === 'scientific first' && commonName ? commonName : rank;
+			}
 
-		// Store data for click handlers
-		listEl._cvData = data;
+			if (!isAncestor) {
+				const tags = [];
+				if (result.vision_score) tags.push('Visually Similar');
+				if (result.frequency_score) tags.push('Expected Nearby');
+				if (tags.length) appendElement(info, 'div', 'result-tags', tags.join(' / '));
+			}
+			if (Number.isFinite(score) && (!isAncestor || score)) {
+				appendElement(row, 'span', 'result-score', `${score.toFixed(1)}%`);
+			}
 
-		// Add click handlers to select a result
-		listEl.querySelectorAll('li.result-item').forEach(li => {
-			li.addEventListener('click', () => {
-				const taxonId = li.dataset.taxonId;
-				const isAncestor = li.dataset.isAncestor === 'true';
-
-				let taxon;
-				if (isAncestor && listEl._cvData.common_ancestor) {
-					taxon = listEl._cvData.common_ancestor.taxon;
-				} else {
-					const result = listEl._cvData.results.find(r => r.taxon.id == taxonId);
-					taxon = result?.taxon;
-				}
-
-				if (taxon) {
-					if (onClose) {
-						onClose();
-					} else {
-						closeCropModal();
-					}
-					setTimeout(() => applyTaxonToForm(taxon), 100);
-				}
+			const view = appendElement(row, 'a', 'view-link', 'View');
+			view.href = `https://www.inaturalist.org/taxa/${encodeURIComponent(taxon.id)}`;
+			view.target = '_blank';
+			view.rel = 'noopener';
+			view.addEventListener('click', event => event.stopPropagation());
+			row.addEventListener('click', () => {
+				if (onClose) onClose();
+				else closeCropModal();
+				setTimeout(() => applyTaxonToForm(taxon), 100);
 			});
-		});
+		}
+
+		if (data.common_ancestor) appendResult(data.common_ancestor, true);
+		appendElement(fragment, 'li', 'section-header', 'Here are our top suggestions:');
+		for (const result of data.results.slice(0, 10)) appendResult(result);
+		listEl.replaceChildren(fragment);
 
 		// Apply color display mode, color blind mode, and percentage visibility
 		chrome.storage.sync.get({
@@ -1188,20 +1143,21 @@ chrome.storage.sync.get({
 
 			// Listen for response
 			function handleResponse(event) {
-				if (event.detail.requestId !== requestId) return;
+				const detail = JSON.parse(event.detail);
+				if (detail.requestId !== requestId) return;
 				document.removeEventListener('scoreImageResponse', handleResponse);
 
-				if (event.detail.success) {
-					resolve(event.detail.data);
+				if (detail.success) {
+					resolve(detail.data);
 				} else {
-					reject(new Error(event.detail.error));
+					reject(new Error(detail.error));
 				}
 			}
 			document.addEventListener('scoreImageResponse', handleResponse);
 
 			// Send request to page context (domContext.js)
 			document.dispatchEvent(new CustomEvent('scoreImageRequest', {
-				detail: { imageDataUrl, metadata, requestId }
+				detail: JSON.stringify({ imageDataUrl, metadata, requestId })
 			}));
 		});
 	}

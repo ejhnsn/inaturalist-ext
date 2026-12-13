@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const root = path.join(__dirname, '..', 'iNaturalist Enhancement Suite');
+const root = path.join(__dirname, '..', 'shared');
 const content = fs.readFileSync(path.join(root, 'content-upload.js'), 'utf8');
 const main = fs.readFileSync(path.join(root, 'domContext.js'), 'utf8');
 const bridge = main.slice(main.indexOf('// Upload filename suggestions'), main.indexOf('// Listen for taxon selection requests'));
@@ -28,6 +28,10 @@ function harness(settings = {}, fetcher = async () => ({ ok: true, json: async (
   }
   const document = {
     addEventListener(name, handler) { listeners.set(name, handler); },
+    dispatchEvent(event) {
+      assert.equal(typeof event.detail, 'string');
+      listeners.get(event.type)(event);
+    },
     arrive(selector, options, handler) { arrival = handler; },
     activeElement: null
   };
@@ -67,6 +71,7 @@ function harness(settings = {}, fetcher = async () => ({ ok: true, json: async (
     card.querySelectorAll = () => !card.mounted ? [] : [{ querySelector: selector => selector === '.input-group-addon' ? { querySelector: () => ({}) } : card.date }];
     card.dispatchEvent = event => {
       if (event.type === 'inatExtUploadTaxonRequest') {
+        assert.equal(typeof event.detail, 'string');
         listeners.get(event.type)({ target: card, detail: event.detail });
         return true;
       }
@@ -160,7 +165,9 @@ test('populates the correct cards, caches species queries, and preserves existin
 
 test('handles BirdNET scientific names and 12-hour locale formatting', async () => {
   const h = harness({}, async () => ({ ok: true, json: async () => ({ results: [owl] }) }));
-  vm.runInContext("inatExtI18n.timeHours = 'h:mm A'", h.context);
+  h.context.window.I18n = { t: () => 'h:mm A' };
+  const broadcast = main.slice(main.indexOf('function inatExtBroadcastI18n'), main.indexOf('if (document.readyState'));
+  vm.runInContext(broadcast + 'inatExtBroadcastI18n();', h.context);
   const card = h.card(birdnet);
   h.arrive(card); h.tick(); await h.settle(); h.tick();
   assert.equal(card.date.value, '2026/12/06 5:09 PM');

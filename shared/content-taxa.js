@@ -37,7 +37,9 @@ chrome.storage.sync.get({
 		const count = await getObservationCount(user, taxonId, placeId);
 		if (count) {
 			for (const span of a.querySelectorAll('span')) {
-				span.innerHTML += `: <b>${count}</b>`;
+				const badge = document.createElement('b');
+					badge.textContent = count;
+					span.append(': ', badge);
 				logDebug(span);
 			}
 		}

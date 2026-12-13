@@ -19,7 +19,7 @@ chrome.storage.sync.get({
 			const userAnchor = div.querySelector('a.user')
 			const taxonAnchor = div.querySelector('.taxon > a')
 			if (userAnchor && taxonAnchor) {
-				const user = userAnchor.innerHTML;
+				const user = encodeURIComponent(userAnchor.textContent.trim());
 				const taxonParts = taxonAnchor.href.split('/')
 				const taxonId = taxonParts[taxonParts.length - 1];
 				const url = `https://api.inaturalist.org/v1/identifications/categories?user_login=${user}&taxon_id=${taxonId}`;
@@ -34,11 +34,12 @@ chrome.storage.sync.get({
 					const improvingCount = improving ? improving.count : 0;
 					const supportingCount = supporting ? supporting.count : 0;
 					const maverickCount = maverick ? maverick.count : 0;
-					const span = div.querySelector('span.title_text');
-					if (span) {
-						const title = `Leading: ${leadingCount}&#010;Improving: ${improvingCount}&#010;Supporting: ${supportingCount}&#010;Maverick: ${maverickCount}`;
-						const countMarkup = `<span title="${title}">(${leadingCount + improvingCount})</span>`;
-						span.innerHTML = span.innerHTML.replace('</a>', `</a> ${countMarkup}`);
+					const link = div.querySelector('span.title_text a');
+					if (link) {
+						const badge = document.createElement('span');
+						badge.title = `Leading: ${leadingCount}\nImproving: ${improvingCount}\nSupporting: ${supportingCount}\nMaverick: ${maverickCount}`;
+						badge.textContent = `(${leadingCount + improvingCount})`;
+						link.after(' ', badge);
 					}
 				}
 			}
@@ -53,7 +54,7 @@ chrome.storage.sync.get({
 		log('observationFetch handler', event.detail);
 
 		if (items.enableCopyGeo) {
-			const detail = event.detail;
+			const detail = JSON.parse(event.detail);
 			if (detail) {
 				location = detail.location;
 				if (location) {
@@ -95,7 +96,7 @@ chrome.storage.sync.get({
 		log('computerVisionResponse handler', event.detail);
 
 		if (items.enableColorVision || items.enableCVPercentages) {
-			const detail = event.detail;
+			const detail = JSON.parse(event.detail);
 			if (detail && detail.data) {
 				const key = detail.filename || DEFAULT_KEY_NAME;
 				logDebug('key', key);
