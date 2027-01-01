@@ -4,7 +4,8 @@
 chrome.storage.sync.get({
 	enableScoreImageTools: true,
 	scoreImagePosition: 'below',
-	scoreImageColor: 'outlined'
+	scoreImageColor: 'outlined',
+	cropHandleSize: 12
 }, function(items) {
 	if (!items.enableScoreImageTools) {
 		return;
@@ -259,14 +260,18 @@ chrome.storage.sync.get({
 							<div class="inat-crop-spinner"></div>
 							<span>Loading image...</span>
 						</div>
-						<img id="inat-crop-image" crossorigin="anonymous" alt="Crop preview">
+						<div class="inat-crop-stage">
+							<img id="inat-crop-image" crossorigin="anonymous" alt="Crop preview">
+						</div>
 					</div>
 					<div class="inat-crop-footer">
 						<div class="inat-crop-instructions">
-							Drag to reposition, scroll to zoom, drag corners to resize crop area
+							<span class="inat-crop-copy-status" role="status"></span>
+							<span>Drag to reposition, scroll to zoom, drag handles to resize the crop.</span>
 						</div>
 						<div class="inat-crop-buttons">
 							<button class="inat-crop-btn inat-crop-cancel">Cancel</button>
+							<button type="button" class="inat-crop-btn inat-crop-copy" title="Copy cropped image to clipboard" disabled>Copy Cropped Image</button>
 							<button class="inat-crop-btn inat-crop-submit">Get CV Suggestions</button>
 						</div>
 					</div>
@@ -350,10 +355,16 @@ chrome.storage.sync.get({
 				color: #333;
 			}
 			.inat-crop-body {
+				display: flex;
+				flex-direction: column;
 				padding: 16px;
 				max-height: 60vh;
 				overflow: hidden;
 				background: #1a1a1a;
+			}
+			/* Cropper measures its parent. Keep the padding for handles outside that box. */
+			.inat-crop-stage {
+				min-height: 0;
 			}
 			#inat-crop-image {
 				display: block;
@@ -364,6 +375,28 @@ chrome.storage.sync.get({
 			.inat-crop-body .cropper-bg {
 				background-image: none;
 				background-color: #1a1a1a;
+			}
+			/* Center all eight handles on the crop boundary, including on narrow screens. */
+			#inat-crop-modal .cropper-point {
+				width: var(--inat-crop-handle-size);
+				height: var(--inat-crop-handle-size);
+				inset: 50% auto auto 50%;
+				margin: 0;
+				transform: translate(-50%, -50%);
+				opacity: 1;
+				box-shadow: 0 0 0 1px white, 0 0 0 2px #444;
+			}
+			#inat-crop-modal .cropper-point:is(.point-nw, .point-n, .point-ne) { top: 0; }
+			#inat-crop-modal .cropper-point:is(.point-sw, .point-s, .point-se) { top: 100%; }
+			#inat-crop-modal .cropper-point:is(.point-nw, .point-w, .point-sw) { left: 0; }
+			#inat-crop-modal .cropper-point:is(.point-ne, .point-e, .point-se) { left: 100%; }
+			/* Give each handle a little extra room to grab outside the visible square. */
+			#inat-crop-modal .cropper-point::before {
+				content: "";
+				position: absolute;
+				inset: -4px;
+				width: auto;
+				height: auto;
 			}
 			#inat-crop-image.loading {
 				visibility: hidden;
@@ -402,6 +435,9 @@ chrome.storage.sync.get({
 				color: #666;
 				margin-bottom: 12px;
 			}
+			.inat-crop-copy-status:not(:empty) + span {
+				display: none;
+			}
 			.inat-crop-toolbar {
 				display: flex;
 				gap: 4px;
@@ -420,6 +456,7 @@ chrome.storage.sync.get({
 			}
 			.inat-crop-buttons {
 				display: flex;
+				flex-wrap: wrap;
 				justify-content: flex-end;
 				gap: 8px;
 			}
@@ -431,7 +468,11 @@ chrome.storage.sync.get({
 				border: 1px solid #ccc;
 				background: #fff;
 			}
-			.inat-crop-btn:hover {
+			.inat-crop-btn:disabled {
+				cursor: default;
+				opacity: 0.5;
+			}
+			.inat-crop-btn:hover:not(:disabled) {
 				background: #f0f0f0;
 			}
 			.inat-crop-submit {
@@ -466,6 +507,18 @@ chrome.storage.sync.get({
 			}
 			.inat-crop-results.visible {
 				visibility: visible;
+			}
+			/* Reserve space beside the crop only when both panels fit. */
+			@media (max-width: 1239px) {
+				.inat-crop-wrapper {
+					transform: translate(-50%, -50%);
+				}
+				.inat-crop-results {
+					left: auto;
+					right: 0;
+					margin-left: 0;
+					max-width: 100%;
+				}
 			}
 			.inat-crop-results-header {
 				display: flex;
@@ -510,6 +563,18 @@ chrome.storage.sync.get({
 	const scoreResultsCache = new Map(); // Cache CV results by image URL
 	let scoreResultsVisible = false;
 
+	function applyCropHandleSize() {
+		const size = [5, 12, 18, 24].includes(items.cropHandleSize) ? items.cropHandleSize : 12;
+		modal.style.setProperty('--inat-crop-handle-size', `${size}px`);
+	}
+
+	chrome.storage.onChanged.addListener((changes, area) => {
+		if (area === 'sync' && changes.cropHandleSize) {
+			items.cropHandleSize = changes.cropHandleSize.newValue;
+			if (modal) applyCropHandleSize();
+		}
+	});
+
 	// Capture observation location from API responses. domContext.js intercepts
 	// iNaturalist's fetch calls and dispatches observationFetch with the location
 	// string ("lat,lng"). This fires reliably on both observation and identify pages,
@@ -524,6 +589,7 @@ chrome.storage.sync.get({
 	function ensureModalExists() {
 		if (!modal) {
 			modal = createCropModal();
+			applyCropHandleSize();
 		}
 
 		if (!modalInitialized) {
@@ -533,6 +599,7 @@ chrome.storage.sync.get({
 			modal.querySelector('.inat-crop-close').addEventListener('click', closeCropModal);
 			modal.querySelector('.inat-crop-cancel').addEventListener('click', closeCropModal);
 			modal.querySelector('.inat-crop-overlay').addEventListener('click', closeCropModal);
+			modal.querySelector('.inat-crop-copy').addEventListener('click', copyCroppedImage);
 			modal.querySelector('.inat-crop-submit').addEventListener('click', handleCrop);
 			modal.querySelector('.inat-crop-rotate-left').addEventListener('click', () => {
 				if (cropper) {
@@ -583,6 +650,10 @@ chrome.storage.sync.get({
 
 		const cropImage = modal.querySelector('#inat-crop-image');
 		const loadingEl = modal.querySelector('.inat-crop-loading');
+		const copyButton = modal.querySelector('.inat-crop-copy');
+		const copyStatus = modal.querySelector('.inat-crop-copy-status');
+		copyButton.disabled = true;
+		copyStatus.textContent = '';
 
 		// Reset results area
 		const resultsEl = modal.querySelector('.inat-crop-results');
@@ -623,6 +694,12 @@ chrome.storage.sync.get({
 				// allows canvas export. The data URL needs no cache-busting request.
 				checkCrossOrigin: false,
 				checkOrientation: false,
+				ready() {
+					copyButton.disabled = false;
+				},
+				crop() {
+					if (copyStatus.textContent) copyStatus.textContent = '';
+				},
 				// Invalidate CV cache when crop area changes
 				cropend: function() {
 					cvResultsCache = null;
@@ -872,6 +949,47 @@ chrome.storage.sync.get({
 				detail: JSON.stringify({ taxon, requestId, isIdentifyPage: isIdentifyPage() })
 			}));
 		}, delay);
+	}
+
+	async function copyCroppedImage() {
+		const button = modal.querySelector('.inat-crop-copy');
+		const status = modal.querySelector('.inat-crop-copy-status');
+		if (!cropper || button.disabled) return;
+		if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+			status.textContent = 'This browser does not support copying images to the clipboard.';
+			return;
+		}
+
+		const currentCropper = cropper;
+		button.disabled = true;
+		status.textContent = 'Copying image…';
+		let message;
+		try {
+			// Keep the full crop resolution. Only the CV request needs a smaller JPEG.
+			const canvas = currentCropper.getCroppedCanvas();
+			if (!canvas) throw new Error('Failed to crop image');
+
+			// Start the write during the click, while the PNG is still being encoded.
+			const png = new Promise((resolve, reject) => {
+				canvas.toBlob(blob => {
+					if (blob) resolve(blob);
+					else reject(new Error('Failed to encode cropped image'));
+				}, 'image/png');
+			});
+			await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+			message = 'Cropped image copied to clipboard.';
+		} catch (error) {
+			logError('Failed to copy cropped image:', error);
+			message = error?.name === 'NotAllowedError'
+				? 'Could not copy the image. Check clipboard access and try again.'
+				: 'Could not copy the image. Please try again.';
+		}
+
+		// A new image or a changed crop should not inherit feedback from the old one.
+		if (cropper === currentCropper) {
+			button.disabled = false;
+			if (status.textContent) status.textContent = message;
+		}
 	}
 
 	async function handleCrop() {

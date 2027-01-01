@@ -1,6 +1,23 @@
 <html>
 	<head>
 		<title>iNaturalist Enhancement Suite options</title>
+		<style>
+			#crop-handle-sizes {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 12px;
+				margin-top: 6px;
+			}
+			#crop-handle-sizes span {
+				display: inline-block;
+				vertical-align: middle;
+				aspect-ratio: 1;
+				background: #39f;
+				box-shadow: 0 0 0 1px white, 0 0 0 2px #444;
+				margin-left: 4px;
+			}
+		</style>
 	</head>
 	<body>
 		<div>
@@ -91,6 +108,26 @@
 						<input type="radio" name="score-image-color" id="color-outlined" value="outlined">
 						<span style="display:inline-block;width:14px;height:14px;background:#fff;border:1px solid #999;border-radius:3px;vertical-align:middle;margin-right:2px;"></span>
 						Outlined
+					</label>
+				</div>
+				<br>
+				<div id="crop-handle-label">Crop handle size</div>
+				<div id="crop-handle-sizes" role="radiogroup" aria-labelledby="crop-handle-label">
+					<label>
+						<input type="radio" name="crop-handle-size" value="5">
+						Small (5 px) <span style="width:5px"></span>
+					</label>
+					<label>
+						<input type="radio" name="crop-handle-size" value="12" checked>
+						Medium (12 px) <span style="width:12px"></span>
+					</label>
+					<label>
+						<input type="radio" name="crop-handle-size" value="18">
+						Large (18 px) <span style="width:18px"></span>
+					</label>
+					<label>
+						<input type="radio" name="crop-handle-size" value="24">
+						Extra large (24 px) <span style="width:24px"></span>
 					</label>
 				</div>
 			</div>
